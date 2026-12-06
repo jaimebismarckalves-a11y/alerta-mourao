@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alerta Mourão</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#6b7280;--br:#e5e7eb;--pri:#b91c1c}
+@media(prefers-color-scheme:dark){:root{--bg:#111418;--card:#1b2026;--tx:#eef0f3;--mut:#9aa3af;--br:#2d343c;--pri:#ef4444}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{background:var(--pri);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center}
+header h1{margin:0;font-size:20px}header button{background:#fff3;color:#fff;border:0;padding:6px 12px;border-radius:8px}
+main{max-width:720px;margin:0 auto;padding:14px}
+.tabs{display:flex;gap:8px;overflow-x:auto;margin-bottom:12px}
+.tabs button{border:1px solid var(--br);background:var(--card);color:var(--tx);padding:8px 14px;border-radius:20px;white-space:nowrap}
+.tabs button.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+.card{background:var(--card);border:1px solid var(--br);border-left:5px solid var(--c,#888);border-radius:10px;padding:12px;margin-bottom:10px}
+.card h3{margin:0 0 4px;font-size:16px}.meta{font-size:12px;color:var(--mut);margin-bottom:6px}
+.tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:var(--c,#888);color:#fff;margin-right:4px}
+.s-info{--c:#2563eb}.s-aviso{--c:#d97706}.s-urgente{--c:#b91c1c}
+input,select,textarea,button{font:inherit}
+input,select,textarea{width:100%;padding:10px;border:1px solid var(--br);border-radius:8px;background:var(--card);color:var(--tx);margin-bottom:8px}
+.btn{background:var(--pri);color:#fff;border:0;padding:10px 16px;border-radius:8px}
+.btn.sec{background:var(--card);color:var(--tx);border:1px solid var(--br)}
+.panel{background:var(--card);border:1px solid var(--br);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{display:flex;gap:8px}.row>*{flex:1}.hide{display:none}.empty{text-align:center;color:var(--mut);padding:30px}
+.acts{margin-top:8px;display:flex;gap:8px}.acts button{padding:5px 10px;font-size:13px}
+#msg{font-size:14px;margin:8px 0;color:var(--mut)}
+</style>
+</head>
+<body>
+<header><h1>🚨 Alerta Mourão</h1><button id="btnAdmin">Administrador</button></header>
+<main>
+  <div id="loginBox" class="panel hide">
+    <b>Acesso de administrador</b>
+    <p class="meta">Será enviada uma ligação de acesso para o seu e-mail.</p>
+    <input id="email" type="email" placeholder="e-mail do administrador">
+    <button class="btn" id="btnLink">Enviar ligação</button>
+    <button class="btn sec" id="btnFechar">Fechar</button>
+    <div id="msg"></div>
+  </div>
+
+  <div id="adminBox" class="panel hide">
+    <b>Novo alerta</b>
+    <input id="titulo" placeholder="Título" maxlength="100">
+    <textarea id="texto" rows="3" placeholder="Descrição"></textarea>
+    <div class="row">
+      <select id="local"><option>Mourão</option><option>Granja</option><option>Luz</option><option value="Todas">Todas as localidades</option></select>
+      <select id="sev"><option value="info">Informação</option><option value="aviso">Aviso</option><option value="urgente">Urgente</option></select>
+    </div>
+    <button class="btn" id="btnPub">Publicar</button>
+    <button class="btn sec" id="btnCancel">Cancelar edição</button>
+    <button class="btn sec" id="btnSair">Terminar sessão</button>
+  </div>
+
+  <div class="tabs" id="tabs"></div>
+  <div id="lista"><div class="empty">A carregar…</div></div>
+</main>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getAuth, sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink, onAuthStateChanged, signOut }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { getFirestore, collection, query, orderBy, onSnapshot, addDoc, updateDoc, deleteDoc, doc, getDoc, serverTimestamp }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+// ⚠️ Copiar de Firebase → Definições do projeto → As suas apps (Web)
+const firebaseConfig = {
+  apiKey: "AIzaSyDrdeufEpp4jEJKhs9WnrjWckUyLnABjIY",
+  authDomain: "alerta-nourao.firebaseapp.com",
+  projectId: "alerta-nourao",
+  appId: "1:571570641972:web:1daf116dda79ebe9217e61"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app), db = getFirestore(app);
+const $ = id => document.getElementById(id);
+const LOCAIS = ["Todas","Mourão","Granja","Luz"];
+let filtro = "Todas", alertas = [], isAdmin = false, editId = null;
+
+// ---- Separadores
+$("tabs").innerHTML = LOCAIS.map(l => `<button data-l="${l}" class="${l===filtro?'on':''}">${l==="Todas"?"Todas":l}</button>`).join("");
+$("tabs").onclick = e => { const l = e.target.dataset.l; if(!l) return; filtro = l;
+  [...$("tabs").children].forEach(b => b.classList.toggle("on", b.dataset.l===l)); render(); };
+
+// ---- Lista em tempo real
+onSnapshot(query(collection(db,"alertas"), orderBy("criado","desc")),
+  s => { alertas = s.docs.map(d => ({id:d.id, ...d.data()})); render(); },
+  err => { $("lista").innerHTML = `<div class="empty">Erro ao carregar: ${err.code}</div>`; });
+
+const esc = s => String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SEV = {info:"Informação", aviso:"Aviso", urgente:"Urgente"};
+
+function render(){
+  const l = alertas.filter(a => filtro==="Todas" || a.local===filtro || a.local==="Todas");
+  if(!l.length){ $("lista").innerHTML = '<div class="empty">Sem alertas ativos.</div>'; return; }
+  $("lista").innerHTML = l.map(a => {
+    const d = a.criado?.toDate ? a.criado.toDate().toLocaleString("pt-PT",{dateStyle:"short",timeStyle:"short"}) : "";
+    return `<div class="card s-${esc(a.sev)}">
+      <h3>${esc(a.titulo)}</h3>
+      <div class="meta"><span class="tag">${SEV[a.sev]||""}</span>📍 ${a.local==="Todas"?"Todas as localidades":esc(a.local)} · ${d}</div>
+      <div>${esc(a.texto).replace(/\n/g,"<br>")}</div>
+      ${isAdmin?`<div class="acts"><button class="btn sec" data-e="${a.id}">Editar</button><button class="btn sec" data-x="${a.id}">Apagar</button></div>`:""}
+    </div>`; }).join("");
+}
+
+$("lista").onclick = async e => {
+  const x = e.target.dataset.x, ed = e.target.dataset.e;
+  if(x && confirm("Apagar este alerta?")) await deleteDoc(doc(db,"alertas",x));
+  if(ed){ const a = alertas.find(a=>a.id===ed); editId = ed;
+    $("titulo").value=a.titulo; $("texto").value=a.texto; $("local").value=a.local; $("sev").value=a.sev;
+    $("btnPub").textContent="Guardar alterações"; scrollTo({top:0,behavior:"smooth"}); }
+};
+
+// ---- Publicar / editar
+function limpar(){ editId=null; $("titulo").value=$("texto").value=""; $("btnPub").textContent="Publicar"; }
+$("btnCancel").onclick = limpar;
+$("btnPub").onclick = async () => {
+  const d = {titulo:$("titulo").value.trim(), texto:$("texto").value.trim(), local:$("local").value, sev:$("sev").value};
+  if(!d.titulo || !d.texto) return alert("Preencha título e descrição.");
+  try{
+    if(editId) await updateDoc(doc(db,"alertas",editId), d);
+    else await addDoc(collection(db,"alertas"), {...d, criado: serverTimestamp()});
+    limpar();
+  }catch(e){ alert("Sem permissão ou erro: "+e.code); }
+};
+
+// ---- Login por ligação de e-mail
+$("btnAdmin").onclick = () => $("loginBox").classList.toggle("hide");
+$("btnFechar").onclick = () => $("loginBox").classList.add("hide");
+$("btnLink").onclick = async () => {
+  const email = $("email").value.trim(); if(!email) return;
+  try{
+    await sendSignInLinkToEmail(auth, email, {url: location.origin + location.pathname, handleCodeInApp:true});
+    localStorage.setItem("emailLogin", email);
+    $("msg").textContent = "Ligação enviada. Verifique o e-mail (e o spam).";
+  }catch(e){ $("msg").textContent = "Erro: "+e.code; }
+};
+$("btnSair").onclick = () => signOut(auth);
+
+if(isSignInWithEmailLink(auth, location.href)){
+  let email = localStorage.getItem("emailLogin") || prompt("Confirme o seu e-mail");
+  try{ await signInWithEmailLink(auth, email, location.href); localStorage.removeItem("emailLogin");
+    history.replaceState(null,"",location.pathname); }
+  catch(e){ alert("Ligação inválida ou expirada: "+e.code); }
+}
+
+// ---- Verificar se é administrador (admins/{uid} ou admins/{email})
+onAuthStateChanged(auth, async u => {
+  isAdmin = false;
+  if(u){
+    try{
+      isAdmin = (await getDoc(doc(db,"admins",u.uid))).exists()
+             || (await getDoc(doc(db,"admins",u.email))).exists();
+    }catch(e){ isAdmin = false; }
+    if(!isAdmin){ alert("Esta conta não tem permissões de administrador."); signOut(auth); }
+  }
+  $("adminBox").classList.toggle("hide", !isAdmin);
+  $("loginBox").classList.add("hide");
+  $("btnAdmin").classList.toggle("hide", isAdmin);
+  render();
+});
+</script>
+</body>
+</html>
